@@ -1756,6 +1756,15 @@ def _generate_operator_call_instantiation_header(op_names, declarations):
     header_base_includes = "\n".join(
         f'#include "base/{op_name}.h"' for op_name in op_names
     )
+    # Feature macros: one `INFINI_OPS_HAS_<OP>` per operator key listed in the
+    # active build profile. The macro only certifies that the key is present
+    # (its factory specialization is generated); actual implementation
+    # availability must be probed at runtime through
+    # `active_implementation_indices`. Sorted for deterministic output; no
+    # negative macros are emitted.
+    feature_macros = "\n".join(
+        f"#define INFINI_OPS_HAS_{op_name.upper()} 1" for op_name in sorted(op_names)
+    )
 
     return f"""#ifndef INFINI_OPS_OPERATOR_CALL_INSTANTIATIONS_H_
 #define INFINI_OPS_OPERATOR_CALL_INSTANTIATIONS_H_
@@ -1769,6 +1778,8 @@ def _generate_operator_call_instantiation_header(op_names, declarations):
 #include "operator.h"
 
 {header_base_includes}
+
+{feature_macros}
 
 namespace infini::ops {{
 
