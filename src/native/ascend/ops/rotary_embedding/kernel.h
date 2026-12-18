@@ -16,6 +16,7 @@
 #include "base/rotary_embedding.h"
 #include "native/ascend/common.h"
 #include "native/ascend/error_.h"
+#include "native/ascend/rope_table_pool_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
@@ -23,6 +24,12 @@ namespace infini::ops {
 
 // NeoX/GPT-J RoPE. Positions select rows from the packed [cos, sin] cache,
 // then CANN rotates the configured prefix of query and an optional key.
+//
+// The expanded `[max_seq_len, head_size]` cos/sin tables are shared
+// process-wide through `ascend::RopeTablePool`, keyed by the packed cache
+// tensor's identity. Operator instances are cached per token geometry with
+// no eviction (see `operator.h`), so per-instance tables would retain
+// hundreds of megabytes for every prompt length a server encounters.
 template <>
 class Operator<RotaryEmbedding, Device::Type::kAscend>
     : public RotaryEmbedding {
@@ -51,27 +58,25 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
     const auto acl_dtype = ascend::ToAclDtype(query.dtype());
     const auto table_bytes =
         static_cast<size_t>(max_seq_len_ * head_dim) * element_size_;
-    auto ret =
-        aclrtMalloc(&cos_table_data_, table_bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
-    ascend::CheckAcl(ret, "RoPE cosine table allocation");
-    ret =
-        aclrtMalloc(&sin_table_data_, table_bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
-    ascend::CheckAcl(ret, "RoPE sine table allocation");
 
-    UploadCosSinCache(cos_sin_cache);
-    cos_sin_cache_data_ = cos_sin_cache.data();
+    table_key_ = MakeTableKey(cos_sin_cache);
+    tables_ = ascend::RopeTablePool::Get().Acquire(
+        table_key_, table_bytes, [this, cos_sin_cache](void* cos, void* sin) {
+          FillTables(cos, sin, cos_sin_cache);
+        });
 
     const auto gathered_bytes =
         static_cast<size_t>(num_tokens * head_dim) * element_size_;
-    ret = aclrtMalloc(&cos_data_, gathered_bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
+    auto ret =
+        aclrtMalloc(&cos_data_, gathered_bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
     ascend::CheckAcl(ret, "RoPE gathered cosine allocation");
     ret = aclrtMalloc(&sin_data_, gathered_bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
     ascend::CheckAcl(ret, "RoPE gathered sine allocation");
 
     cos_table_cache_ = ascend::AclTensorCache({max_seq_len_, head_dim},
-                                              acl_dtype, cos_table_data_);
+                                              acl_dtype, tables_->cos);
     sin_table_cache_ = ascend::AclTensorCache({max_seq_len_, head_dim},
-                                              acl_dtype, sin_table_data_);
+                                              acl_dtype, tables_->sin);
     positions_cache_ = ascend::AclTensorCache(
         {num_tokens}, ACL_INT64, const_cast<void*>(positions.data()));
     cos_out_cache_ =
@@ -114,10 +119,7 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
         chunk.output.release();
       }
     }
-    if (cos_table_data_)
-      ascend::CheckAcl(aclrtFree(cos_table_data_), "RoPE cosine table release");
-    if (sin_table_data_)
-      ascend::CheckAcl(aclrtFree(sin_table_data_), "RoPE sine table release");
+    ascend::RopeTablePool::Get().Release(tables_);
     if (cos_data_)
       ascend::CheckAcl(aclrtFree(cos_data_), "RoPE gathered cosine release");
     if (sin_data_)
@@ -138,13 +140,42 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
            "Ascend `RotaryEmbedding` key presence changed after planning");
     auto stream = static_cast<aclrtStream>(stream_);
 
-    if (cos_sin_cache.data() != cos_sin_cache_data_) {
-      UploadCosSinCache(cos_sin_cache);
-      cos_sin_cache_data_ = cos_sin_cache.data();
+    if (cos_sin_cache.data() != table_key_.source) {
+      // The packed cache tensor was re-created at a different address
+      // (in-process model reload). Rebind this instance to a pooled table
+      // pair for the new identity. The stale gather executors keep the old
+      // descriptors alive by design (executors are never destroyed after
+      // CANN shutdown crashes); rebuild them on the next eager call.
+      auto new_key = MakeTableKey(cos_sin_cache);
+      assert(new_key.max_seq_len == table_key_.max_seq_len &&
+             new_key.head_size == table_key_.head_size &&
+             new_key.rot_dim == table_key_.rot_dim &&
+             new_key.element_size == table_key_.element_size &&
+             new_key.is_neox == table_key_.is_neox &&
+             "Ascend `RotaryEmbedding` cache metadata changed after planning");
+
+      cos_table_cache_.release();
+      sin_table_cache_.release();
+      auto* new_tables = ascend::RopeTablePool::Get().Acquire(
+          new_key, tables_->bytes, [this, cos_sin_cache](void* cos, void* sin) {
+            FillTables(cos, sin, cos_sin_cache);
+          });
+      ascend::RopeTablePool::Get().Release(tables_);
+      tables_ = new_tables;
+      table_key_ = new_key;
+      const auto acl_dtype = ascend::ToAclDtype(query.dtype());
+      cos_table_cache_ = ascend::AclTensorCache({max_seq_len_, head_size_},
+                                                acl_dtype, tables_->cos);
+      sin_table_cache_ = ascend::AclTensorCache({max_seq_len_, head_size_},
+                                                acl_dtype, tables_->sin);
+      cos_index_executor_ = nullptr;
+      cos_index_ws_size_ = 0;
+      sin_index_executor_ = nullptr;
+      sin_index_ws_size_ = 0;
     }
 
-    auto t_cos_table = cos_table_cache_.get(cos_table_data_);
-    auto t_sin_table = sin_table_cache_.get(sin_table_data_);
+    auto t_cos_table = cos_table_cache_.get(tables_->cos);
+    auto t_sin_table = sin_table_cache_.get(tables_->sin);
     auto t_positions =
         positions_cache_.get(const_cast<void*>(positions.data()));
     auto t_cos_out = cos_out_cache_.get(cos_data_);
@@ -207,6 +238,46 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
     aclOpExecutor* executor{nullptr};
     uint64_t workspace_size{0};
   };
+
+  // FNV-1a over up to 3 x 2 KiB samples (head / middle / tail) of the packed
+  // cache. The tables depend on the full cache content; sampling keeps the
+  // acquisition-time cost negligible while making recycled device addresses
+  // with different content miss the pool.
+  uint64_t SampleFingerprint(const Tensor cos_sin_cache) const {
+    const auto total =
+        static_cast<size_t>(cos_sin_cache.numel()) * element_size_;
+    constexpr size_t kSample = 2048;
+    const auto base = static_cast<const uint8_t*>(cos_sin_cache.data());
+    const size_t offsets[3] = {0, total / 2,
+                               total > kSample ? total - kSample : 0};
+    uint64_t hash = 1469598103934665603ull;
+    std::vector<uint8_t> buffer(kSample);
+    for (const auto offset : offsets) {
+      const auto count = std::min(kSample, total - offset);
+      if (count == 0) continue;
+      auto ret = aclrtMemcpy(buffer.data(), count, base + offset, count,
+                             ACL_MEMCPY_DEVICE_TO_HOST);
+      ascend::CheckAcl(ret, "RoPE cache fingerprint");
+      for (size_t i = 0; i < count; ++i) {
+        hash ^= buffer[i];
+        hash *= 1099511628211ull;
+      }
+    }
+    return hash;
+  }
+
+  ascend::RopeTablePool::Key MakeTableKey(const Tensor cos_sin_cache) const {
+    ascend::RopeTablePool::Key key;
+    key.source = cos_sin_cache.data();
+    key.max_seq_len = max_seq_len_;
+    key.head_size = head_size_;
+    key.rot_dim = rot_dim_;
+    key.element_size = static_cast<int64_t>(element_size_);
+    key.dtype = static_cast<int64_t>(cos_sin_cache_type_);
+    key.fingerprint = SampleFingerprint(cos_sin_cache);
+    key.is_neox = is_neox_;
+    return key;
+  }
 
   void MakeChunks(Tensor tensor, int64_t heads, int64_t token_stride,
                   int64_t head_stride, void* output_data,
@@ -291,7 +362,11 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
     ascend::CheckAcl(ret, "aclnnInplaceCopy RoPE");
   }
 
-  void UploadCosSinCache(const Tensor cos_sin_cache) const {
+  // Expand the packed `[cos | sin]` rows into two dense
+  // `[max_seq_len, head_size]` device tables. Called once per shared table
+  // pair; all geometries and layers then reuse those tables.
+  void FillTables(void* cos_device, void* sin_device,
+                  const Tensor cos_sin_cache) const {
     const auto half_dim = rot_dim_ / 2;
     const auto packed_bytes =
         static_cast<size_t>(max_seq_len_ * rot_dim_) * element_size_;
@@ -325,10 +400,10 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
       }
     }
 
-    ret = aclrtMemcpy(cos_table_data_, table_bytes, cosine.data(), table_bytes,
+    ret = aclrtMemcpy(cos_device, table_bytes, cosine.data(), table_bytes,
                       ACL_MEMCPY_HOST_TO_DEVICE);
     ascend::CheckAcl(ret, "RoPE cosine table upload");
-    ret = aclrtMemcpy(sin_table_data_, table_bytes, sine.data(), table_bytes,
+    ret = aclrtMemcpy(sin_device, table_bytes, sine.data(), table_bytes,
                       ACL_MEMCPY_HOST_TO_DEVICE);
     ascend::CheckAcl(ret, "RoPE sine table upload");
   }
@@ -352,9 +427,8 @@ class Operator<RotaryEmbedding, Device::Type::kAscend>
   int64_t rotary_mode_{0};
   size_t query_bytes_{0};
   size_t key_bytes_{0};
-  mutable const void* cos_sin_cache_data_{nullptr};
-  void* cos_table_data_{nullptr};
-  void* sin_table_data_{nullptr};
+  mutable ascend::RopeTablePool::Key table_key_{};
+  mutable ascend::SharedRopeTables* tables_{nullptr};
   void* cos_data_{nullptr};
   void* sin_data_{nullptr};
   void* query_out_data_{nullptr};
