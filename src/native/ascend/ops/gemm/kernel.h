@@ -19,7 +19,7 @@ class Operator<Gemm, Device::Type::kAscend> : public Gemm {
            std::optional<float> alpha, std::optional<float> beta,
            std::optional<int> trans_a, std::optional<int> trans_b, Tensor y)
       : Gemm(a, b, c, alpha, beta, trans_a, trans_b, y),
-        batched_{batch_count_ > 1},
+        batched_{a.ndim() > 2}, /* fix: 3D batch=1 must take the baddbmm path */
         alpha_val_{alpha.value_or(1.0f)},
         beta_val_{0.0f},
         self_cache_(y),
