@@ -114,7 +114,8 @@ __global__ void RmsNormAddScaleRmsNormWaveMarsBf16(
   float ss = 0.0f;
   if (tid < dim8) {
     xreg = xv[tid];
-    const __hpcc_bfloat162* b = reinterpret_cast<const __hpcc_bfloat162*>(&xreg);
+    const __hpcc_bfloat162* b =
+        reinterpret_cast<const __hpcc_bfloat162*>(&xreg);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const float2 f = __bfloat1622float2(b[j]);
@@ -148,10 +149,8 @@ __global__ void RmsNormAddScaleRmsNormWaveMarsBf16(
       const float2 wf = __bfloat1622float2(wb[j]);
       const __hpcc_bfloat16 n0 = __float2bfloat16((xf.x * wf.x) * rms);
       const __hpcc_bfloat16 n1 = __float2bfloat16((xf.y * wf.y) * rms);
-      const __hpcc_bfloat16 s0 =
-          __float2bfloat16(rf.x + __bfloat162float(n0));
-      const __hpcc_bfloat16 s1 =
-          __float2bfloat16(rf.y + __bfloat162float(n1));
+      const __hpcc_bfloat16 s0 = __float2bfloat16(rf.x + __bfloat162float(n0));
+      const __hpcc_bfloat16 s1 = __float2bfloat16(rf.y + __bfloat162float(n1));
       const __hpcc_bfloat16 y0 =
           __float2bfloat16(__fmul_rn(__bfloat162float(s0), scalar));
       const __hpcc_bfloat16 y1 =

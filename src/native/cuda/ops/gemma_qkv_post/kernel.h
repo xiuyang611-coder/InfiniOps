@@ -30,18 +30,17 @@ class CudaGemmaQkvPost : public GemmaQkvPost {
     const int total = static_cast<int>(num_heads_ + 2 * kv_heads_);
 #if defined(INFINI_OPS_MARS_CASTER__H_)
     if constexpr (Backend::kDeviceType == Device::Type::kMars) {
-      const bool aligned =
-          ((reinterpret_cast<uintptr_t>(out.data()) |
-            reinterpret_cast<uintptr_t>(q.data()) |
-            reinterpret_cast<uintptr_t>(k.data()) |
-            reinterpret_cast<uintptr_t>(v.data()) |
-            reinterpret_cast<uintptr_t>(q_weight.data()) |
-            reinterpret_cast<uintptr_t>(k_weight.data()) |
-            reinterpret_cast<uintptr_t>(cos_table.data()) |
-            reinterpret_cast<uintptr_t>(sin_table.data()) |
-            reinterpret_cast<uintptr_t>(k_cache.data()) |
-            reinterpret_cast<uintptr_t>(v_cache.data())) &
-           3u) == 0;
+      const bool aligned = ((reinterpret_cast<uintptr_t>(out.data()) |
+                             reinterpret_cast<uintptr_t>(q.data()) |
+                             reinterpret_cast<uintptr_t>(k.data()) |
+                             reinterpret_cast<uintptr_t>(v.data()) |
+                             reinterpret_cast<uintptr_t>(q_weight.data()) |
+                             reinterpret_cast<uintptr_t>(k_weight.data()) |
+                             reinterpret_cast<uintptr_t>(cos_table.data()) |
+                             reinterpret_cast<uintptr_t>(sin_table.data()) |
+                             reinterpret_cast<uintptr_t>(k_cache.data()) |
+                             reinterpret_cast<uintptr_t>(v_cache.data())) &
+                            3u) == 0;
       const bool strides_even =
           ((q_stride_head_ | k_stride_head_ | v_stride_head_ | o_stride_head_ |
             cos_stride_row_ | sin_stride_row_ | k_cache_stride_head_ |
@@ -50,7 +49,7 @@ class CudaGemmaQkvPost : public GemmaQkvPost {
       if (out_type_ == DataType::kBFloat16 &&
           (head_dim_ == 256 || head_dim_ == 512) && aligned && strides_even) {
         GemmaQkvPostWaveMarsBf16<<<static_cast<unsigned>(total), 64, 0,
-                                  cuda_stream>>>(
+                                   cuda_stream>>>(
             reinterpret_cast<__hpcc_bfloat16*>(out.data()),
             reinterpret_cast<const __hpcc_bfloat16*>(q.data()),
             reinterpret_cast<const __hpcc_bfloat16*>(k.data()),

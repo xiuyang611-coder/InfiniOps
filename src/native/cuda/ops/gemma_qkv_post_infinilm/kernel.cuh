@@ -139,13 +139,13 @@ __device__ __forceinline__ float GemmaQkvWaveSum64(float v) {
 // norm->RoPE boundary and pos % cache_cap slot indexing.
 __global__ void GemmaQkvPostWaveMarsBf16(
     __hpcc_bfloat16* __restrict__ q_out, const __hpcc_bfloat16* __restrict__ q,
-    const __hpcc_bfloat16* __restrict__ k, const __hpcc_bfloat16* __restrict__ v,
+    const __hpcc_bfloat16* __restrict__ k,
+    const __hpcc_bfloat16* __restrict__ v,
     const __hpcc_bfloat16* __restrict__ qw,
     const __hpcc_bfloat16* __restrict__ kw,
     const __hpcc_bfloat16* __restrict__ cos_t,
     const __hpcc_bfloat16* __restrict__ sin_t,
-    const int64_t* __restrict__ pos_ptr,
-    __hpcc_bfloat16* __restrict__ k_cache,
+    const int64_t* __restrict__ pos_ptr, __hpcc_bfloat16* __restrict__ k_cache,
     __hpcc_bfloat16* __restrict__ v_cache, int num_heads, int kv_heads,
     int head_dim, long q_sh, long k_sh, long v_sh, long o_sh, long cos_rs,
     long sin_rs, long kc_rs, long vc_rs, long cache_cap, long kc_ss, long vc_ss,
@@ -159,9 +159,8 @@ __global__ void GemmaQkvPostWaveMarsBf16(
   if (wid < num_heads + kv_heads) {
     const bool is_q = (wid < num_heads);
     const int h = is_q ? wid : (wid - num_heads);
-    const __hpcc_bfloat16* xrow =
-        is_q ? (q + static_cast<long>(h) * q_sh)
-             : (k + static_cast<long>(h) * k_sh);
+    const __hpcc_bfloat16* xrow = is_q ? (q + static_cast<long>(h) * q_sh)
+                                       : (k + static_cast<long>(h) * k_sh);
     const __hpcc_bfloat16* wrow = is_q ? qw : kw;
     __hpcc_bfloat16* orow =
         is_q ? (q_out + static_cast<long>(h) * o_sh)
@@ -184,10 +183,9 @@ __global__ void GemmaQkvPostWaveMarsBf16(
       }
     }
     ss = GemmaQkvWaveSum64(ss);
-    const float rms =
-        rsqrtf(__shfl_sync(0xffffffffffffffffULL, ss, 0, 64) /
-                   static_cast<float>(head_dim) +
-               eps);
+    const float rms = rsqrtf(__shfl_sync(0xffffffffffffffffULL, ss, 0, 64) /
+                                 static_cast<float>(head_dim) +
+                             eps);
 #pragma unroll
     for (int t = 0; t < 2; ++t) {
       if (t < n_it) {
@@ -202,16 +200,20 @@ __global__ void GemmaQkvPostWaveMarsBf16(
             reinterpret_cast<const __hpcc_bfloat162*>(crow)[i2]);
         const float2 sf = __bfloat1622float2(
             reinterpret_cast<const __hpcc_bfloat162*>(srow)[i2]);
-        const float x0a = __bfloat162float(__float2bfloat16((lf.x * wl.x) * rms));
-        const float x0b = __bfloat162float(__float2bfloat16((lf.y * wl.y) * rms));
-        const float x1a = __bfloat162float(__float2bfloat16((hf.x * wh.x) * rms));
-        const float x1b = __bfloat162float(__float2bfloat16((hf.y * wh.y) * rms));
-        reinterpret_cast<__hpcc_bfloat162*>(orow)[i2] = __halves2bfloat162(
-            __float2bfloat16(x0a * cf.x - x1a * sf.x),
-            __float2bfloat16(x0b * cf.y - x1b * sf.y));
-        reinterpret_cast<__hpcc_bfloat162*>(orow + half)[i2] = __halves2bfloat162(
-            __float2bfloat16(x1a * cf.x + x0a * sf.x),
-            __float2bfloat16(x1b * cf.y + x0b * sf.y));
+        const float x0a =
+            __bfloat162float(__float2bfloat16((lf.x * wl.x) * rms));
+        const float x0b =
+            __bfloat162float(__float2bfloat16((lf.y * wl.y) * rms));
+        const float x1a =
+            __bfloat162float(__float2bfloat16((hf.x * wh.x) * rms));
+        const float x1b =
+            __bfloat162float(__float2bfloat16((hf.y * wh.y) * rms));
+        reinterpret_cast<__hpcc_bfloat162*>(orow)[i2] =
+            __halves2bfloat162(__float2bfloat16(x0a * cf.x - x1a * sf.x),
+                               __float2bfloat16(x0b * cf.y - x1b * sf.y));
+        reinterpret_cast<__hpcc_bfloat162*>(orow + half)[i2] =
+            __halves2bfloat162(__float2bfloat16(x1a * cf.x + x0a * sf.x),
+                               __float2bfloat16(x1b * cf.y + x0b * sf.y));
       }
     }
   } else {
@@ -232,10 +234,9 @@ __global__ void GemmaQkvPostWaveMarsBf16(
       }
     }
     ss = GemmaQkvWaveSum64(ss);
-    const float rms =
-        rsqrtf(__shfl_sync(0xffffffffffffffffULL, ss, 0, 64) /
-                   static_cast<float>(head_dim) +
-               eps);
+    const float rms = rsqrtf(__shfl_sync(0xffffffffffffffffULL, ss, 0, 64) /
+                                 static_cast<float>(head_dim) +
+                             eps);
 #pragma unroll
     for (int t = 0; t < 4; ++t) {
       if (t < n_it) {
