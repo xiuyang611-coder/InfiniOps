@@ -22,10 +22,34 @@ class CudaRmsNormAddRmsNorm : public RmsNormAddRmsNorm {
     if (rows_ == 0 || dim_ == 0) {
       return;
     }
-    constexpr int kBlock = 1024;
     auto cuda_stream =
         static_cast<typename Backend::Stream>(stream_ ? stream_ : 0);
     dim3 grid(static_cast<unsigned>(rows_));
+#if defined(INFINI_OPS_MARS_CASTER__H_)
+    if constexpr (Backend::kDeviceType == Device::Type::kMars) {
+      const bool aligned =
+          ((reinterpret_cast<uintptr_t>(out_sum.data()) |
+            reinterpret_cast<uintptr_t>(out_norm.data()) |
+            reinterpret_cast<uintptr_t>(input.data()) |
+            reinterpret_cast<uintptr_t>(residual.data()) |
+            reinterpret_cast<uintptr_t>(weight1.data()) |
+            reinterpret_cast<uintptr_t>(weight2.data())) &
+           15u) == 0;
+      if (dtype_ == DataType::kBFloat16 && (dim_ & 7) == 0 && dim_ <= 4096 &&
+          aligned) {
+        RmsNormAddRmsNormWaveMarsBf16<512><<<grid, 512, 0, cuda_stream>>>(
+            reinterpret_cast<__hpcc_bfloat16*>(out_sum.data()),
+            reinterpret_cast<__hpcc_bfloat16*>(out_norm.data()),
+            reinterpret_cast<const __hpcc_bfloat16*>(input.data()),
+            reinterpret_cast<const __hpcc_bfloat16*>(residual.data()),
+            reinterpret_cast<const __hpcc_bfloat16*>(weight1.data()),
+            reinterpret_cast<const __hpcc_bfloat16*>(weight2.data()),
+            static_cast<int>(dim_), eps);
+        return;
+      }
+    }
+#endif
+    constexpr int kBlock = 1024;
 
     DispatchFunc<AllFloatTypes>(
         {static_cast<int64_t>(dtype_)},

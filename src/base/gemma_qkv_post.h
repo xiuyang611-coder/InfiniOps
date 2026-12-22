@@ -39,6 +39,9 @@ class GemmaQkvPost : public Operator<GemmaQkvPost> {
         sin_stride_row_{static_cast<Tensor::Stride>(sin_table.stride(0))},
         k_cache_stride_head_{static_cast<Tensor::Stride>(k_cache.stride(1))},
         v_cache_stride_head_{static_cast<Tensor::Stride>(v_cache.stride(1))},
+        cache_cap_{k_cache.size(2)},
+        k_cache_stride_seq_{static_cast<Tensor::Stride>(k_cache.stride(2))},
+        v_cache_stride_seq_{static_cast<Tensor::Stride>(v_cache.stride(2))},
         eps_{eps},
         out_type_{out.dtype()},
         device_index_{out.device().index()} {
@@ -60,11 +63,11 @@ class GemmaQkvPost : public Operator<GemmaQkvPost> {
     assert(pos.dtype() == DataType::kInt64 && pos.numel() >= 1 &&
            "`GemmaQkvPost` requires int64 positions");
     assert(k_cache.ndim() == 4 && k_cache.size(1) == kv_heads_ &&
-           k_cache.size(2) == 1 && k_cache.size(3) == head_dim_ &&
-           "`GemmaQkvPost` k_cache must be [1, kv_heads, 1, head_dim]");
+           k_cache.size(2) >= 1 && k_cache.size(3) == head_dim_ &&
+           "`GemmaQkvPost` k_cache must be [1, kv_heads, cap>=1, head_dim]");
     assert(v_cache.ndim() == 4 && v_cache.size(1) == kv_heads_ &&
-           v_cache.size(2) == 1 && v_cache.size(3) == head_dim_ &&
-           "`GemmaQkvPost` v_cache must be [1, kv_heads, 1, head_dim]");
+           v_cache.size(2) == cache_cap_ && v_cache.size(3) == head_dim_ &&
+           "`GemmaQkvPost` v_cache must be [1, kv_heads, cap, head_dim]");
     assert(q.dtype() == k.dtype() && q.dtype() == v.dtype() &&
            q.dtype() == q_weight.dtype() && q.dtype() == k_weight.dtype() &&
            q.dtype() == cos_table.dtype() && q.dtype() == sin_table.dtype() &&
@@ -113,6 +116,12 @@ class GemmaQkvPost : public Operator<GemmaQkvPost> {
   Tensor::Stride k_cache_stride_head_;
 
   Tensor::Stride v_cache_stride_head_;
+
+  Tensor::Size cache_cap_{1};
+
+  Tensor::Stride k_cache_stride_seq_{0};
+
+  Tensor::Stride v_cache_stride_seq_{0};
 
   float eps_{1e-6f};
 
