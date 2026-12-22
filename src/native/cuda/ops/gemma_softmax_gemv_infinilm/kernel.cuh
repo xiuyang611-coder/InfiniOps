@@ -69,6 +69,11 @@ __device__ __forceinline__ float2 GemvLoad2F(const __hpcc_bfloat16* p) {
   const __hpcc_bfloat162 v = *reinterpret_cast<const __hpcc_bfloat162*>(p);
   return __bfloat1622float2(v);
 }
+#elif defined(INFINI_OPS_NVIDIA_CASTER__H_)
+__device__ __forceinline__ float2 GemvLoad2F(const __nv_bfloat16* p) {
+  const __nv_bfloat162 v = *reinterpret_cast<const __nv_bfloat162*>(p);
+  return __bfloat1622float2(v);
+}
 #endif
 
 __device__ __forceinline__ float2 GemvLoad2F(const __half* p) {
