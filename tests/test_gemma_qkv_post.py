@@ -115,3 +115,84 @@ def test_gemma_qkv_post(case, dtype, rtol, atol, device, implementation_index):
     keep[pos_value] = False
     assert bool((k_cache_full[0, :, keep, :] == 0).all().item())
     assert bool((v_cache_full[0, :, keep, :] == 0).all().item())
+
+
+@pytest.mark.parametrize(
+    "case",
+    (
+        (16, 8, 256),
+        (16, 8, 512),
+    ),
+)
+@pytest.mark.parametrize(("dtype", "rtol", "atol"), _DTYPE_CASES)
+def test_gemma_qkv_post_ring_slot(
+    case, dtype, rtol, atol, device, implementation_index
+):
+    heads, kv_heads, head_dim = case
+    max_seq = 64
+    cache_cap = 16
+    pos_value = 37
+    slot = pos_value % cache_cap
+    eps = 1e-6
+
+    q = randn_strided((heads, head_dim), None, dtype=dtype, device=device)
+    k = randn_strided((kv_heads, head_dim), None, dtype=dtype, device=device)
+    v = randn_strided((kv_heads, head_dim), None, dtype=dtype, device=device)
+    qw = randn_strided((head_dim,), None, dtype=dtype, device=device)
+    kw = randn_strided((head_dim,), None, dtype=dtype, device=device)
+    packed = randn_strided((max_seq, head_dim), None, dtype=dtype, device=device)
+    pos = torch.full((1,), pos_value, dtype=torch.int64, device=device)
+    k_cache_full = torch.zeros(
+        (1, kv_heads, cache_cap, head_dim), dtype=dtype, device=device
+    )
+    v_cache_full = torch.zeros(
+        (1, kv_heads, cache_cap, head_dim), dtype=dtype, device=device
+    )
+    out = empty_strided((heads, head_dim), None, dtype=dtype, device=device)
+
+    infini.ops.gemma_qkv_post(
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        packed[:, : head_dim // 2],
+        packed[:, head_dim // 2 :],
+        pos,
+        k_cache_full,
+        v_cache_full,
+        eps,
+        out,
+        stream=get_stream(q.device),
+        implementation_index=implementation_index,
+    )
+
+    rq, rk, rv = _reference(
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        packed[pos_value, : head_dim // 2],
+        packed[pos_value, head_dim // 2 :],
+        eps,
+    )
+    torch.testing.assert_close(
+        out.detach().to("cpu"), rq.to(dtype), rtol=rtol, atol=atol
+    )
+    torch.testing.assert_close(
+        k_cache_full[0, :, slot, :].detach().to("cpu"),
+        rk.to(dtype),
+        rtol=rtol,
+        atol=atol,
+    )
+    torch.testing.assert_close(
+        v_cache_full[0, :, slot, :].detach().to("cpu"),
+        rv.to(dtype),
+        rtol=rtol,
+        atol=atol,
+    )
+    keep = torch.ones(cache_cap, dtype=torch.bool, device=device)
+    keep[slot] = False
+    assert bool((k_cache_full[0, :, keep, :] == 0).all().item())
+    assert bool((v_cache_full[0, :, keep, :] == 0).all().item())
