@@ -19,15 +19,33 @@
       0
     ]
   },
+  "causal_conv1d": {
+    "public_api_only": true
+  },
   "causal_softmax": {
     "implementations": [
       0
     ]
   },
-  "causal_conv1d": {
+  "chunk_gated_delta_rule": {
     "public_api_only": true
   },
-  "chunk_gated_delta_rule": {
+  "clover_block_conv1d": {
+    "public_api_only": true
+  },
+  "clover_coreset": {
+    "public_api_only": true
+  },
+  "clover_live_mask": {
+    "public_api_only": true
+  },
+  "clover_local_memory": {
+    "public_api_only": true
+  },
+  "clover_mask_routes": {
+    "public_api_only": true
+  },
+  "clover_merge_moe": {
     "public_api_only": true
   },
   "convolution": {
@@ -65,6 +83,12 @@
   "fused_gated_delta_net_gating": {
     "public_api_only": true
   },
+  "fused_qk_norm": {
+    "public_api_only": true
+  },
+  "fused_qk_rms_norm": {
+    "public_api_only": true
+  },
   "gelu": {
     "implementations": [
       0
@@ -76,6 +100,9 @@
     ]
   },
   "i8_gemm": {
+    "public_api_only": true
+  },
+  "internal_softmax": {
     "public_api_only": true
   },
   "layer_norm": {
