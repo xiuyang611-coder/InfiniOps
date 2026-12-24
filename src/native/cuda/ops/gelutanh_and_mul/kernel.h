@@ -58,14 +58,52 @@ class CudaGelutanhAndMul : public GelutanhAndMul {
       return;
     }
 
+    auto cuda_stream =
+        static_cast<typename Backend::Stream>(stream_ ? stream_ : 0);
+#if defined(INFINI_OPS_MARS_CASTER__H_) || defined(INFINI_OPS_NVIDIA_CASTER__H_)
+    if (is_input_contiguous_ && is_out_contiguous_ &&
+        out_type_ == DataType::kBFloat16 && (hidden_size_ & 7) == 0 &&
+        (output_size_ & 7) == 0 &&
+        (((reinterpret_cast<uintptr_t>(out.data()) |
+           reinterpret_cast<uintptr_t>(input.data())) &
+          15u) == 0)) {
+      const size_t output_size8 = output_size_ >> 3;
+      const size_t hidden_size8 = hidden_size_ >> 3;
+      const unsigned int threads = static_cast<unsigned int>(
+          std::min<size_t>(256, output_size8));
+      const unsigned int blocks = static_cast<unsigned int>(
+          utils::CeilDiv(output_size8, static_cast<size_t>(threads)));
+#if defined(INFINI_OPS_MARS_CASTER__H_)
+      if constexpr (Backend::kDeviceType == Device::Type::kMars) {
+        GelutanhAndMulBf16U4Kernel<Backend::kDeviceType, __hpcc_bfloat16,
+                                   __hpcc_bfloat162>
+            <<<blocks, threads, 0, cuda_stream>>>(
+                reinterpret_cast<uint4*>(out.data()),
+                reinterpret_cast<const uint4*>(input.data()), output_size8,
+                hidden_size8);
+        return;
+      }
+#endif
+#if defined(INFINI_OPS_NVIDIA_CASTER__H_)
+      if constexpr (Backend::kDeviceType == Device::Type::kNvidia) {
+        GelutanhAndMulBf16U4Kernel<Backend::kDeviceType, __nv_bfloat16,
+                                   __nv_bfloat162>
+            <<<blocks, threads, 0, cuda_stream>>>(
+                reinterpret_cast<uint4*>(out.data()),
+                reinterpret_cast<const uint4*>(input.data()), output_size8,
+                hidden_size8);
+        return;
+      }
+#endif
+    }
+#endif
+
     DispatchFunc<AllFloatTypes, AllCudaBlockSizes>(
         {static_cast<int64_t>(out_type_), block_size_},
         [&](auto list_tag) {
           using T = TypeMapType<Backend::kDeviceType, ListGet<0>(list_tag)>;
           constexpr int kBlockSize = ListGet<1>(list_tag);
 
-          auto cuda_stream =
-              static_cast<typename Backend::Stream>(stream_ ? stream_ : 0);
           dim3 blockDims(
               std::min(static_cast<Tensor::Size>(block_size_), output_size_));
           dim3 gridDims(utils::CeilDiv(output_size_, blockDims.x));

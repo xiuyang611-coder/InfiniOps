@@ -66,6 +66,47 @@ __global__ void GelutanhAndMulKernel(
   }
 }
 
+#if defined(INFINI_OPS_MARS_CASTER__H_) || defined(INFINI_OPS_NVIDIA_CASTER__H_)
+template <Device::Type kDev, typename Bf16T, typename Bf162T>
+__global__ void GelutanhAndMulBf16U4Kernel(uint4* __restrict__ out,
+                                           const uint4* __restrict__ input,
+                                           size_t output_size8,
+                                           size_t hidden_size8) {
+  const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= output_size8) return;
+
+  const size_t row = idx / hidden_size8;
+  const size_t col = idx % hidden_size8;
+  const size_t gate_idx = row * 2 * hidden_size8 + col;
+  const uint4 gate_u4 = input[gate_idx];
+  const uint4 up_u4 = input[gate_idx + hidden_size8];
+  const Bf162T* gb = reinterpret_cast<const Bf162T*>(&gate_u4);
+  const Bf162T* ub = reinterpret_cast<const Bf162T*>(&up_u4);
+
+  uint4 out_u4;
+  Bf162T* ob = reinterpret_cast<Bf162T*>(&out_u4);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const float2 gf = __bfloat1622float2(gb[j]);
+    const float2 uf = __bfloat1622float2(ub[j]);
+    const float ix =
+        0.7978845608028654f * (gf.x + 0.044715f * gf.x * gf.x * gf.x);
+    const float iy =
+        0.7978845608028654f * (gf.y + 0.044715f * gf.y * gf.y * gf.y);
+    const Bf16T rx =
+        Caster<kDev>::template Cast<Bf16T>(0.5f * gf.x * (1.0f + tanhf(ix)));
+    const Bf16T ry =
+        Caster<kDev>::template Cast<Bf16T>(0.5f * gf.y * (1.0f + tanhf(iy)));
+    const Bf16T ox = Caster<kDev>::template Cast<Bf16T>(
+        __fmul_rn(Caster<kDev>::template Cast<float>(rx), uf.x));
+    const Bf16T oy = Caster<kDev>::template Cast<Bf16T>(
+        __fmul_rn(Caster<kDev>::template Cast<float>(ry), uf.y));
+    ob[j] = __halves2bfloat162(ox, oy);
+  }
+  out[idx] = out_u4;
+}
+#endif
+
 }  // namespace infini::ops
 
 #endif
